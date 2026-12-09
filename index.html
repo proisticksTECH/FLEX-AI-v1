@@ -1,0 +1,394 @@
+/* ═══════════════════════════════════════════════════════════════
+   FLEX AI UPGRADE — paste this at the VERY BOTTOM of your <script>,
+   right before the closing </script> tag. Nothing else to change.
+
+   What it does:
+   1. Adds a "✦ Connect AI" button. Paste a Claude API key and Flex
+      answers ANYTHING (with chat memory + image understanding).
+   2. Without a key, unknown questions fall back to a live Wikipedia
+      lookup instead of "I didn't catch that".
+   3. Fixes the bugs that made the old brain miss questions:
+      - "history of rome" was treated as a greeting ("hi…")
+      - "kangaroo facts" / "north pole" treated as "k" / "no"
+      - "explain…" matched the keyword "ai" and gave a tech lecture
+      - typing "k" or "trivia" broke games
+      - hangman win message showed the wrong word
+      - AI replies are now HTML-escaped (XSS-safe) and the copy
+        button no longer breaks on quotes
+   ═══════════════════════════════════════════════════════════════ */
+
+// ── settings storage ──
+const FX_KEY_NAME = 'flexai_key', FX_MODEL_NAME = 'flexai_model';
+function fxLsGet(k) { try { return localStorage.getItem(k) || ''; } catch (e) { return ''; } }
+function fxLsSet(k, v) { try { localStorage.setItem(k, v); } catch (e) {} }
+let fxKey = fxLsGet(FX_KEY_NAME);
+let fxModel = fxLsGet(FX_MODEL_NAME) || 'claude-haiku-5-5';
+
+const FX_SYSTEM = "You are Flex AI, a friendly, concise, genuinely helpful assistant inside a chat app. " +
+  "Answer any question accurately. If you're unsure, say so instead of guessing. " +
+  "Use light markdown (**bold**, bullet lists, fenced code blocks with a language). Do not use markdown tables. " +
+  "Keep answers focused; go deeper only when asked.";
+
+// ── settings UI (injected, no HTML edits needed) ──
+(function fxInjectUI() {
+  const st = document.createElement('style');
+  st.textContent = `
+    .fx-field { display:flex; flex-direction:column; gap:5px; margin-bottom:14px; }
+    .fx-field label { font-size:11px; font-weight:700; letter-spacing:.05em; text-transform:uppercase; color:var(--muted); }
+    .fx-field input, .fx-field select {
+      font-family:'Sora',sans-serif; font-size:13px; padding:10px 12px; border:1.5px solid var(--border2);
+      border-radius:10px; background:var(--surface); color:var(--text); outline:none; width:100%;
+    }
+    .fx-field input:focus, .fx-field select:focus { border-color:var(--yellow-bright); }
+    .fx-note { font-size:11.5px; color:var(--muted); line-height:1.5; margin-bottom:16px; }
+    .fx-row { display:flex; gap:8px; }
+    .fx-btn { flex:1; padding:11px; border:none; border-radius:10px; font-family:'Sora',sans-serif; font-size:13px; font-weight:700; cursor:pointer; }
+    .fx-btn.primary { background:var(--yellow-bright); color:#000; }
+    .fx-btn.primary:hover { background:#ffd234; }
+    .fx-btn.ghost { background:var(--surface2); color:var(--text); }
+    .topbar-icon-btn.fx-on { color:#16a34a; border-color:#16a34a; }
+  `;
+  document.head.appendChild(st);
+
+  const btn = document.createElement('div');
+  btn.className = 'topbar-icon-btn'; btn.id = 'ai-topbtn'; btn.onclick = fxOpen;
+  btn.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/><path d="M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8z"/></svg><span class="tooltip">Connect AI</span>';
+  document.querySelector('.topbar-right').insertBefore(btn, document.getElementById('voice-topbtn'));
+
+  const panel = document.createElement('div');
+  panel.className = 'export-panel'; panel.id = 'ai-panel';
+  panel.onclick = (e) => { if (e.target === panel) fxClose(); };
+  panel.innerHTML = `
+    <div class="export-box" style="max-width:400px">
+      <button class="export-x" onclick="fxClose()">✕</button>
+      <div class="export-title">✦ Connect AI</div>
+      <div class="export-sub">Plug in a Claude API key so Flex can answer anything.</div>
+      <div class="fx-field"><label>API key</label><input id="fx-key" type="password" autocomplete="off" placeholder="sk-ant-..." /></div>
+      <div class="fx-field"><label>Model</label>
+        <select id="fx-model">
+          <option value="claude-haiku-5-5">Haiku 5.5 — fastest, cheapest</option>
+          <option value="claude-sonnet-5-5">Sonnet 5.5 — smarter, balanced</option>
+          <option value="claude-opus-5-5">Opus 5.5 — most capable</option>
+        </select>
+      </div>
+      <div class="fx-note">Get a key at console.anthropic.com. The key is saved only in this browser. For a public website, route requests through your own server so the key isn't exposed to visitors.</div>
+      <div class="fx-row">
+        <button class="fx-btn ghost" onclick="fxRemove()">Remove key</button>
+        <button class="fx-btn primary" onclick="fxSave()">Save</button>
+      </div>
+    </div>`;
+  document.body.appendChild(panel);
+  fxRefreshBadge();
+})();
+
+function fxOpen() {
+  document.getElementById('fx-key').value = fxKey;
+  document.getElementById('fx-model').value = fxModel;
+  document.getElementById('ai-panel').classList.add('open');
+}
+function fxClose() { document.getElementById('ai-panel').classList.remove('open'); }
+function fxSave() {
+  fxKey = document.getElementById('fx-key').value.trim();
+  fxModel = document.getElementById('fx-model').value;
+  fxLsSet(FX_KEY_NAME, fxKey); fxLsSet(FX_MODEL_NAME, fxModel);
+  fxRefreshBadge(); fxClose();
+  showToast(fxKey ? '✨' : '💬', fxKey ? 'AI connected — ask me anything!' : 'No key set — using offline mode.');
+}
+function fxRemove() {
+  fxKey = ''; fxLsSet(FX_KEY_NAME, '');
+  document.getElementById('fx-key').value = '';
+  fxRefreshBadge(); fxClose(); showToast('💬', 'Key removed — using offline mode.');
+}
+function fxRefreshBadge() {
+  const b = document.getElementById('ai-topbtn');
+  if (b) b.classList.toggle('fx-on', !!fxKey);
+}
+
+// ── helpers ──
+function fxHas(text, kw) {
+  const k = kw.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp('(^|[^a-z0-9])' + k + '(?:s|es)?([^a-z0-9]|$)').test(text);
+}
+function fxPick(a) { return a[Math.floor(Math.random() * a.length)]; }
+
+// ── Claude API ──
+function fxHistory(imgs) {
+  const raw = chatLog.map(m => ({ role: m.role === 'You' ? 'user' : 'assistant', text: m.content })).filter(m => m.text && m.text.trim());
+  const msgs = [];
+  raw.slice(-24).forEach(m => {
+    const last = msgs[msgs.length - 1];
+    if (last && last.role === m.role) last.text += '\n\n' + m.text;
+    else msgs.push({ ...m });
+  });
+  while (msgs.length && msgs[0].role !== 'user') msgs.shift();
+
+  const out = msgs.map(m => ({ role: m.role, content: m.text }));
+  if (imgs && imgs.length) {
+    const blocks = [];
+    imgs.forEach(i => {
+      const mt = /^data:(image\/(?:jpeg|png|gif|webp));base64,(.+)$/.exec(i.src || '');
+      if (mt) blocks.push({ type: 'image', source: { type: 'base64', media_type: mt[1], data: mt[2] } });
+    });
+    if (blocks.length) {
+      let li = out.length - 1;
+      if (li < 0 || out[li].role !== 'user') { out.push({ role: 'user', content: 'Describe this image.' }); li = out.length - 1; }
+      out[li].content = [...blocks, { type: 'text', text: out[li].content || 'Describe this image.' }];
+    }
+  }
+  return out;
+}
+
+async function fxAskClaude(imgs) {
+  const res = await fetch('https://api.anthropic.com/v1/messages', {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      'x-api-key': fxKey,
+      'anthropic-version': '2023-06-01',
+      'anthropic-dangerous-direct-browser-access': 'true'
+    },
+    body: JSON.stringify({ model: fxModel, max_tokens: 1500, system: FX_SYSTEM, messages: fxHistory(imgs) })
+  });
+  if (!res.ok) {
+    if (res.status === 401) throw new Error('Your API key was rejected. Click ✦ in the top bar and re-enter it.');
+    if (res.status === 429) throw new Error('Rate limit reached — wait a moment and try again.');
+    const e = await res.json().catch(() => ({}));
+    throw new Error((e.error && e.error.message) || ('API error ' + res.status));
+  }
+  const d = await res.json();
+  const text = (d.content || []).filter(b => b.type === 'text').map(b => b.text).join('\n').trim();
+  return text || "I didn't get a response back — try again?";
+}
+
+// ── Wikipedia fallback (free, no key) ──
+async function fxWiki(q) {
+  const s = q.replace(/^(what is|what are|what was|what were|who is|who was|who are|where is|where are|when did|when was|why is|why do|why does|how does|how do|how many|how much|tell me about|explain|define|describe|meaning of|definition of|whats|what's)\s+/i, '')
+    .replace(/^(a|an|the)\s+/i, '').replace(/[?!.]+$/, '').trim();
+  if (s.length < 2) return null;
+  const url = 'https://en.wikipedia.org/w/api.php?action=query&generator=search&gsrsearch=' + encodeURIComponent(s) +
+    '&gsrlimit=1&prop=extracts|info&exintro=1&explaintext=1&exsentences=4&inprop=url&format=json&origin=*';
+  const r = await fetch(url);
+  if (!r.ok) return null;
+  const j = await r.json();
+  const pages = j.query && j.query.pages;
+  if (!pages) return null;
+  const p = Object.values(pages)[0];
+  if (!p || !p.extract) return null;
+  return '**' + p.title + '**\n\n' + p.extract.trim() + '\n\n[Read more on Wikipedia](' + p.fullurl + ')';
+}
+
+// ── math ──
+function fxMath(t) {
+  let e = t.replace(/^(what('|’)?s|what is|calculate|compute|solve)\s+/, '').replace(/[=?]+$/, '').trim();
+  e = e.replace(/\bplus\b/g, '+').replace(/\bminus\b/g, '-').replace(/\b(times|multiplied by)\b/g, '*')
+    .replace(/\bdivided by\b/g, '/').replace(/(\d)\s*[x×]\s*(\d)/g, '$1*$2').replace(/÷/g, '/').replace(/\^/g, '**');
+  if (!/^[\d\s.+\-*/()]+$/.test(e) || !/\d/.test(e) || !/[+\-*/]/.test(e)) return null;
+  try {
+    const r = new Function('return (' + e + ')')();
+    if (typeof r !== 'number' || !isFinite(r)) return "That one isn't defined (division by zero?) 🤔";
+    return 'The answer is **' + (Number.isInteger(r) ? r : +r.toFixed(10)) + '**! 🔢';
+  } catch (err) { return null; }
+}
+
+// ── games (fixed start/handling) ──
+function fxGame(t) {
+  const w = game && game.type === 'hangman' ? game.word : null;
+  let r = playGame(t);
+  if (r && w && r.includes('You got it!')) r = r.replace(/The word was \*\*.*?\*\*/, 'The word was **' + w + '**');
+  return r;
+}
+
+function fxStartGame(t) {
+  if (/hangman/.test(t)) {
+    const word = hangmanWords[Math.floor(Math.random() * hangmanWords.length)];
+    game = { type: 'hangman', word, guessed: [], wrong: 0, wrongLetters: [] };
+    return "🎮 Let's play **Hangman**!\n\nI'm thinking of a **" + word.length + "-letter word**...\n\n" + hangmanDisplay(game) + "\n\nType a letter to guess! Say **quit** to stop anytime.";
+  }
+  if (/^trivia$|play.*trivia|trivia (game|time)|quiz me/.test(t)) {
+    const shuffled = [...triviaQuestions].sort(() => Math.random() - 0.5).slice(0, 5);
+    game = { type: 'trivia', questions: shuffled, qIndex: 0, score: 0 };
+    return "🧠 **Trivia Time!** 5 questions — let's see how smart you are!\n\n**Question 1/5:**\n" + shuffled[0].q + "\n\n💡 Hint: " + shuffled[0].hint;
+  }
+  if (/number guess|guess the number|guessing game|number game/.test(t)) {
+    game = { type: 'number', number: Math.floor(Math.random() * 100) + 1, attempts: 0 };
+    return "🔢 **Number Guessing Game!**\n\nI'm thinking of a number between **1 and 100**.\nCan you guess it? Type your guess!\n\nSay **quit** to stop anytime.";
+  }
+  if (/rock,? paper,? scissors|^rps$/.test(t)) {
+    game = { type: 'rps', rounds: 0 };
+    return "✊📄✂️ **Rock, Paper, Scissors!**\n\nType **rock**, **paper**, or **scissors** to play!\nSay **quit** to stop anytime.";
+  }
+  if (/(play a game|let'?s play|lets play|wanna play|want to play)\s*$/.test(t)) {
+    return "🎮 I love games! Here's what I can play:\n\n- **Hangman** — type \"let's play hangman\"\n- **Trivia** — type \"trivia\"\n- **Number Guessing** — type \"let's play number guess\"\n- **Rock Paper Scissors** — type \"rock paper scissors\"\n\nWhich one do you want? 😄";
+  }
+  return null;
+}
+
+// ── offline brain v2 (used when no API key is set) ──
+async function fxOffline(txt, t, hasImgs) {
+  if (hasImgs && !txt) return "I can see you've uploaded an image, but image analysis needs the AI connection. Click **✦** in the top bar to connect one!";
+
+  const c = t.replace(/[!.?,]+$/, '').trim();
+  const words = c.split(/\s+/).length;
+
+  if (words <= 7 && brain.name.some(n => c.includes(n))) return "hello! I'm Flex! 👋 I'm your AI assistant — here to help with questions, explanations, code, and more. What can I do for you?";
+  if (brain.greetings.includes(c) || (words <= 3 && brain.greetings.some(g => c.startsWith(g + ' ')))) return fxPick(["Hey there! 👋 What can I help you with?", "Hi! I'm Flex. What are you working on?", "Hello! What's on your mind?"]);
+  if (words <= 4 && brain.farewells.some(f => fxHas(c, f))) return "Take care! 👋";
+  if (words <= 5 && brain.thanks.some(k => fxHas(c, k))) return "You're welcome! Anything else I can help with?";
+  if (words <= 6 && brain.how.some(h => c.includes(h))) return "Doing well! What can I help you with?";
+  if (words <= 7 && brain.help.some(h => c.includes(h))) {
+    return "Here's what I can help with:\n\n- **Answering questions** — I look things up on Wikipedia when I don't know\n- **Math** — try `15 * 8` or `what is 200 / 4`\n- **Code examples** — Python, JS, HTML, CSS, SQL\n- **Games** — hangman, trivia, number guess, rock paper scissors 🎮\n\nFor writing, long explanations, image analysis and anything open-ended, click **✦** in the top bar to connect a real AI model. 😊";
+  }
+  if (words <= 5 && ['u dum', 'you dum', 'ur dumb', 'you dumb', 'u dumb', 'stupid', 'idiot', 'useless', 'trash', 'you suck', 'u suck', 'shut up', 'stfu', 'hate you'].some(i => c.includes(i))) {
+    return fxPick(["Ha, fair enough! What do you actually need help with?", "Noted! Still here if you need me.", "Rude, but I'm not going anywhere. What do you need?"]);
+  }
+  if (/^(lol|lmao|lmfao|haha+|hehe|xd|rofl|bruh|oof|yikes|welp|smh|😂|💀|🤣)$/.test(c)) return "Ha! Anyway — what did you need help with?";
+  if (/^(yes|yeah|yep|yup|ya|sure|correct|exactly|right|true)$/.test(c)) return "Got it! What do you want to know?";
+  if (/^(no|nah|nope|not really)$/.test(c)) return "Alright, no worries! What else can I help with?";
+  if (/^(ok|okay|k|alright|fine|cool|i see|hmm+|interesting|nice|wow|omg)$/.test(c)) return "Alright! What would you like to know?";
+
+  const m = fxMath(c); if (m) return m;
+
+  // code snippets
+  if (/\b(write|build|create|make|show me|give me|example|snippet|how to|code|syntax)\b/.test(c)) {
+    const langs = { python: /\bpython\b/, javascript: /\b(javascript|js)\b/, html: /\bhtml\b/, css: /\bcss\b/, sql: /\bsql\b/ };
+    for (const [lang, re] of Object.entries(langs)) {
+      if (re.test(c)) {
+        const ex = brain.codeExamples[lang];
+        return isPro ? ex : ex + "\n\n🔒 For full custom code generation, connect an AI (✦ top bar) or **upgrade to Pro**!";
+      }
+    }
+  }
+
+  // exact-topic quick facts
+  for (const key of Object.keys(brain.quickFacts)) if (fxHas(c, key)) return brain.quickFacts[key];
+
+  // broad one-to-three-word topic requests get the canned overview
+  const topicOf = () => { for (const [tp, kws] of Object.entries(brain.topics)) if (kws.some(k => fxHas(c, k))) return tp; return null; };
+  if (words <= 3) { const tp = topicOf(); if (tp && brain.responses[tp]) return fxPick(brain.responses[tp]); }
+
+  // creative / task requests can't be done by a lookup
+  if (/^(write|create|make|build|draft|compose|generate|code|translate|summari[sz]e|rewrite|fix|debug|help me|can you|could you|please)\b/.test(c)) {
+    return "That's a job for a real AI model, and I'm running in offline mode. Click **✦** in the top bar, paste an API key, and I can write, code, translate and reason through pretty much anything. 🚀";
+  }
+
+  // live Wikipedia lookup
+  try {
+    const w = await fxWiki(txt.trim());
+    if (w) return w;
+  } catch (e) { /* offline / blocked — fall through */ }
+
+  const tp = topicOf();
+  if (tp && brain.responses[tp]) return "I couldn't find a specific answer, but here's a related overview:\n\n" + fxPick(brain.responses[tp]);
+
+  return "I couldn't find a good answer to that offline. Try rephrasing it like **\"what is …\"** or **\"who is …\"**, or click **✦** in the top bar to connect a full AI model that can answer anything.";
+}
+
+// ── main reply router ──
+async function fxReply(txt, imgs) {
+  const t = txt.toLowerCase().trim();
+  if (game) { const r = fxGame(t); if (r) return r; }
+  const g = fxStartGame(t); if (g) return g;
+  if (fxKey) return await fxAskClaude(imgs);
+  return await fxOffline(txt, t, imgs.length > 0);
+}
+
+function fxDeliver(txt, imgs, tid) {
+  fxReply(txt, imgs)
+    .catch(err => '⚠️ ' + (err && err.message ? err.message : 'Something went wrong.') +
+      (fxKey ? '' : ''))
+    .then(reply => {
+      removeTyping(tid);
+      appendAI(reply);
+      chatLog.push({ role: 'Flex AI', content: reply });
+      isLoading = false;
+      scrollBot();
+    });
+}
+
+// ── overrides (later declarations replace the originals) ──
+function send() {
+  const txt = ci.value.trim();
+  if (!txt && !pendingImgs.length) return;
+  if (isLoading) return;
+
+  if (txt === 'thetimeis10:26') {
+    ci.value = ''; ci.style.height = 'auto'; updateSendBtn();
+    hideEmpty(); activatePro();
+    appendAI("🔓 access granted! welcome to **Flex Pro** — you're all unlocked! enjoy every feature 🎉");
+    chatLog.push({ role: 'Flex AI', content: 'Secret code accepted! Pro unlocked.' });
+    scrollBot();
+    return;
+  }
+
+  hideEmpty();
+  appendUser(txt, pendingImgs);
+  chatLog.push({ role: 'You', content: txt });
+
+  const imgs = [...pendingImgs];
+  pendingImgs = []; renderImgPrev();
+  ci.value = ''; ci.style.height = 'auto'; updateSendBtn();
+
+  isLoading = true;
+  const tid = appendTyping();
+  fxDeliver(txt, imgs, tid);
+}
+
+function regenMsg(btn) {
+  if (isLoading) return;
+  const msgEl = btn.closest('.message');
+  const prev = msgEl ? msgEl.previousElementSibling : null;
+  const u = prev ? prev.querySelector('.msg-text') : null;
+  if (!u) { showToast('🔄', 'Nothing to regenerate.'); return; }
+  const txt = u.textContent.trim();
+  msgEl.remove();
+  if (chatLog.length && chatLog[chatLog.length - 1].role === 'Flex AI') chatLog.pop();
+  isLoading = true;
+  const tid = appendTyping();
+  fxDeliver(txt, [], tid);
+}
+
+function md(t) {
+  const blocks = [];
+  t = String(t).replace(/```(\w+)?\n([\s\S]*?)```/g, (_, l, c) => {
+    blocks.push('<div class="code-block"><div class="code-header"><span class="code-lang">' + (l || 'code') +
+      '</span><button class="code-copy" onclick="cpCode(this)">Copy</button></div><div class="code-content">' + esc(c.trim()) + '</div></div>');
+    return '\u0000' + (blocks.length - 1) + '\u0000';
+  });
+  t = esc(t);
+  t = t.replace(/`([^`\n]+)`/g, '<code>$1</code>');
+  t = t.replace(/^#{1,4}\s+(.+)$/gm, '<strong style="font-size:15.5px">$1</strong>');
+  t = t.replace(/^\s*[-*]\s+/gm, '• ');
+  t = t.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>');
+  t = t.replace(/(^|[^*])\*([^*\n]+)\*/g, '$1<em>$2</em>');
+  t = t.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer" style="color:var(--yellow);font-weight:600">$1</a>');
+  t = t.replace(/\n/g, '<br>');
+  t = t.replace(/\u0000(\d+)\u0000/g, (_, i) => blocks[i]);
+  return t;
+}
+
+function appendAI(txt) {
+  const w = document.getElementById('msg-wrapper');
+  const d = document.createElement('div'); d.className = 'message';
+  d.innerHTML = `
+    <div class="msg-avatar ai">F</div>
+    <div class="msg-content">
+      <div class="msg-name ai-name">Flex AI</div>
+      <div class="msg-text">${md(txt)}</div>
+      <div class="msg-actions">
+        <button class="msg-act-btn" title="Copy">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+        </button>
+        <button class="msg-act-btn" title="Like" onclick="thumbUp(this)">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 9V5a3 3 0 0 0-3-3l-4 9v11h11.28a2 2 0 0 0 2-1.7l1.38-9a2 2 0 0 0-2-2.3H14z"/><path d="M7 22H4a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2h3"/></svg>
+        </button>
+        <button class="msg-act-btn" title="Dislike" onclick="thumbDown(this)">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 15v4a3 3 0 0 0 3 3l4-9V2H5.72a2 2 0 0 0-2 1.7l-1.38 9a2 2 0 0 0 2 2.3H10z"/><path d="M17 2h2.67A2.31 2.31 0 0 1 22 4v7a2.31 2.31 0 0 1-2.33 2H17"/></svg>
+        </button>
+        <button class="msg-act-btn" title="Regenerate" onclick="regenMsg(this)">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+        </button>
+      </div>
+    </div>`;
+  d.querySelector('.msg-act-btn').addEventListener('click', function () { cpText(this, txt); });
+  w.appendChild(d); scrollBot();
+}
