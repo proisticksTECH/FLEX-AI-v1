@@ -1,394 +1,360 @@
-/* ═══════════════════════════════════════════════════════════════
-   FLEX AI UPGRADE — paste this at the VERY BOTTOM of your <script>,
-   right before the closing </script> tag. Nothing else to change.
-
-   What it does:
-   1. Adds a "✦ Connect AI" button. Paste a Claude API key and Flex
-      answers ANYTHING (with chat memory + image understanding).
-   2. Without a key, unknown questions fall back to a live Wikipedia
-      lookup instead of "I didn't catch that".
-   3. Fixes the bugs that made the old brain miss questions:
-      - "history of rome" was treated as a greeting ("hi…")
-      - "kangaroo facts" / "north pole" treated as "k" / "no"
-      - "explain…" matched the keyword "ai" and gave a tech lecture
-      - typing "k" or "trivia" broke games
-      - hangman win message showed the wrong word
-      - AI replies are now HTML-escaped (XSS-safe) and the copy
-        button no longer breaks on quotes
-   ═══════════════════════════════════════════════════════════════ */
-
-// ── settings storage ──
-const FX_KEY_NAME = 'flexai_key', FX_MODEL_NAME = 'flexai_model';
-function fxLsGet(k) { try { return localStorage.getItem(k) || ''; } catch (e) { return ''; } }
-function fxLsSet(k, v) { try { localStorage.setItem(k, v); } catch (e) {} }
-let fxKey = fxLsGet(FX_KEY_NAME);
-let fxModel = fxLsGet(FX_MODEL_NAME) || 'claude-haiku-5-5';
-
-const FX_SYSTEM = "You are Flex AI, a friendly, concise, genuinely helpful assistant inside a chat app. " +
-  "Answer any question accurately. If you're unsure, say so instead of guessing. " +
-  "Use light markdown (**bold**, bullet lists, fenced code blocks with a language). Do not use markdown tables. " +
-  "Keep answers focused; go deeper only when asked.";
-
-// ── settings UI (injected, no HTML edits needed) ──
-(function fxInjectUI() {
-  const st = document.createElement('style');
-  st.textContent = `
-    .fx-field { display:flex; flex-direction:column; gap:5px; margin-bottom:14px; }
-    .fx-field label { font-size:11px; font-weight:700; letter-spacing:.05em; text-transform:uppercase; color:var(--muted); }
-    .fx-field input, .fx-field select {
-      font-family:'Sora',sans-serif; font-size:13px; padding:10px 12px; border:1.5px solid var(--border2);
-      border-radius:10px; background:var(--surface); color:var(--text); outline:none; width:100%;
-    }
-    .fx-field input:focus, .fx-field select:focus { border-color:var(--yellow-bright); }
-    .fx-note { font-size:11.5px; color:var(--muted); line-height:1.5; margin-bottom:16px; }
-    .fx-row { display:flex; gap:8px; }
-    .fx-btn { flex:1; padding:11px; border:none; border-radius:10px; font-family:'Sora',sans-serif; font-size:13px; font-weight:700; cursor:pointer; }
-    .fx-btn.primary { background:var(--yellow-bright); color:#000; }
-    .fx-btn.primary:hover { background:#ffd234; }
-    .fx-btn.ghost { background:var(--surface2); color:var(--text); }
-    .topbar-icon-btn.fx-on { color:#16a34a; border-color:#16a34a; }
-  `;
-  document.head.appendChild(st);
-
-  const btn = document.createElement('div');
-  btn.className = 'topbar-icon-btn'; btn.id = 'ai-topbtn'; btn.onclick = fxOpen;
-  btn.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/><path d="M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8z"/></svg><span class="tooltip">Connect AI</span>';
-  document.querySelector('.topbar-right').insertBefore(btn, document.getElementById('voice-topbtn'));
-
-  const panel = document.createElement('div');
-  panel.className = 'export-panel'; panel.id = 'ai-panel';
-  panel.onclick = (e) => { if (e.target === panel) fxClose(); };
-  panel.innerHTML = `
-    <div class="export-box" style="max-width:400px">
-      <button class="export-x" onclick="fxClose()">✕</button>
-      <div class="export-title">✦ Connect AI</div>
-      <div class="export-sub">Plug in a Claude API key so Flex can answer anything.</div>
-      <div class="fx-field"><label>API key</label><input id="fx-key" type="password" autocomplete="off" placeholder="sk-ant-..." /></div>
-      <div class="fx-field"><label>Model</label>
-        <select id="fx-model">
-          <option value="claude-haiku-5-5">Haiku 5.5 — fastest, cheapest</option>
-          <option value="claude-sonnet-5-5">Sonnet 5.5 — smarter, balanced</option>
-          <option value="claude-opus-5-5">Opus 5.5 — most capable</option>
-        </select>
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Flex AI</title>
+<link href="https://fonts.googleapis.com/css2?family=Sora:wght@400;500;600;700;800&family=JetBrains+Mono&display=swap" rel="stylesheet">
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+:root{--bg:#fff;--s:#f9f9f9;--s2:#f2f2f2;--b:#e8e8e8;--b2:#d8d8d8;--t:#111;--m:#888;--m2:#bbb;--y:#e6a800;--yb:#f5c518;--yd:rgba(245,197,24,.12);--g:#16a34a}
+html,body{height:100%;overflow:hidden}
+body{font-family:'Sora',system-ui,sans-serif;background:var(--bg);color:var(--t);display:flex}
+button{font-family:inherit;cursor:pointer}
+.side{width:250px;min-width:250px;background:var(--s);border-right:1px solid var(--b);display:flex;flex-direction:column;height:100%}
+.logo{padding:18px 16px;border-bottom:1px solid var(--b);display:flex;align-items:center;gap:10px;font-weight:700;font-size:17px}
+.logo i{width:34px;height:34px;background:var(--yb);border-radius:9px;display:grid;place-items:center;font-style:normal;font-weight:800;box-shadow:0 2px 8px rgba(245,197,24,.35)}
+.logo b{color:var(--yb)}
+.newchat{margin:12px 10px;padding:9px 14px;background:#fff;border:1px solid var(--b2);border-radius:10px;font-size:13px;font-weight:500}
+.newchat:hover{background:var(--yd);border-color:var(--yb)}
+.hist{flex:1;padding:0 12px;font-size:12px;color:var(--m)}
+.plan{margin:10px;padding:10px 12px;background:var(--yd);border:1px solid rgba(245,197,24,.35);border-radius:10px;display:flex;justify-content:space-between;align-items:center;gap:8px}
+.plan b{font-size:12px;color:var(--y);display:block}.plan small{font-size:10px;color:var(--m)}
+.pill{background:var(--yb);border:0;border-radius:6px;padding:6px 11px;font-size:11px;font-weight:700}
+.pill:hover{background:#ffd234}
+.main{flex:1;display:flex;flex-direction:column;height:100%;min-width:0}
+.top{padding:12px 20px;border-bottom:1px solid var(--b);display:flex;justify-content:space-between;align-items:center}
+.model{display:flex;align-items:center;gap:8px;font-size:13px;font-weight:500;background:var(--s);border:1px solid var(--b2);border-radius:8px;padding:6px 12px}
+.dot{width:7px;height:7px;border-radius:50%;background:var(--yb);box-shadow:0 0 5px var(--yb)}
+.dot.on{background:var(--g);box-shadow:0 0 5px var(--g)}
+.tr{display:flex;gap:8px}
+.tb{background:var(--s);border:1px solid var(--b2);border-radius:8px;padding:7px 12px;font-size:12px;font-weight:600}
+.tb:hover{border-color:var(--yb)}
+.tb.y{background:var(--yb);border-color:var(--yb);font-weight:700}
+.msgs{flex:1;overflow-y:auto;padding:26px 0}
+.wrap{max-width:740px;margin:0 auto;padding:0 20px}
+.msg{display:flex;gap:12px;margin-bottom:22px;animation:up .2s}
+@keyframes up{from{opacity:0;transform:translateY(6px)}}
+.av{width:32px;height:32px;border-radius:50%;flex-shrink:0;display:grid;place-items:center;font-size:12px;font-weight:700;background:var(--yb)}
+.av.u{background:linear-gradient(135deg,var(--yb),#ff8c00)}
+.body{flex:1;min-width:0}
+.nm{font-size:11px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;color:var(--m);margin-bottom:4px}
+.nm.a{color:var(--y)}
+.tx{font-size:14.5px;line-height:1.75;overflow-wrap:anywhere}
+.tx code{font-family:'JetBrains Mono',monospace;background:var(--s2);border:1px solid var(--b);padding:1px 6px;border-radius:4px;font-size:12.5px;color:#c7530a}
+.tx a{color:var(--y);font-weight:600}
+.cb{background:#1a1a1a;border-radius:10px;margin:10px 0;overflow:hidden}
+.cb div:first-child{display:flex;justify-content:space-between;padding:7px 14px;background:#111;color:var(--yb);font:600 11px 'JetBrains Mono',monospace}
+.cb button{background:none;border:0;color:#888;font-size:11px}
+.cb pre{padding:14px;color:#e0e0e0;font:13px/1.6 'JetBrains Mono',monospace;overflow-x:auto}
+.tx img{display:block;margin-top:8px;max-width:280px;border-radius:10px;border:2px solid var(--b)}
+.acts{margin-top:6px;opacity:0;transition:.15s}.msg:hover .acts{opacity:1}
+.acts button{background:none;border:1px solid transparent;border-radius:7px;padding:4px 8px;font-size:12px;color:var(--m)}
+.acts button:hover{background:var(--s2);border-color:var(--b)}
+.typing span{display:inline-block;width:7px;height:7px;margin-right:4px;background:var(--m2);border-radius:50%;animation:bn 1s infinite}
+.typing span:nth-child(2){animation-delay:.15s}.typing span:nth-child(3){animation-delay:.3s}
+@keyframes bn{50%{transform:translateY(-6px)}}
+.empty{text-align:center;padding:50px 10px}
+.empty .big{width:68px;height:68px;margin:0 auto 16px;background:var(--yb);border-radius:20px;display:grid;place-items:center;font-size:28px;font-weight:800;box-shadow:0 6px 30px rgba(245,197,24,.4)}
+.empty h1{font-size:30px;font-weight:800;letter-spacing:-.7px}.empty h1 b{color:var(--yb)}
+.empty p{color:var(--m);margin:6px 0 26px}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:10px;max-width:540px;margin:0 auto}
+.card{background:var(--s);border:1px solid var(--b);border-radius:13px;padding:14px;text-align:left;cursor:pointer;font-size:13px;font-weight:600}
+.card:hover{border-color:var(--yb);background:var(--yd)}
+.card small{display:block;font-weight:400;color:var(--m);margin-top:3px;font-size:12px}
+.inp{border-top:1px solid var(--b);padding:12px 20px 14px}
+.box{max-width:740px;margin:0 auto;background:var(--s);border:1.5px solid var(--b2);border-radius:14px;padding:8px 8px 8px 14px}
+.box:focus-within{border-color:var(--yb);box-shadow:0 0 0 3px rgba(245,197,24,.12)}
+.prev{display:flex;gap:8px;flex-wrap:wrap;padding-bottom:6px}
+.prev img{width:56px;height:56px;object-fit:cover;border-radius:8px;border:2px solid var(--b2);cursor:pointer}
+.row{display:flex;align-items:flex-end;gap:6px}
+textarea{flex:1;background:none;border:0;outline:0;font:14px/1.6 'Sora',sans-serif;resize:none;max-height:170px;padding:5px 0}
+.ib{width:36px;height:36px;border:0;background:none;border-radius:8px;font-size:17px}
+.ib:hover{background:var(--s2)}
+.send{width:36px;height:36px;border:0;border-radius:9px;background:var(--yb);font-size:16px;font-weight:700}
+.send:disabled{background:var(--s2);color:var(--m2);cursor:not-allowed}
+.foot{max-width:740px;margin:6px auto 0;font-size:11px;color:var(--m2);text-align:center}
+.ov{position:fixed;inset:0;background:rgba(0,0,0,.45);backdrop-filter:blur(6px);display:none;place-items:center;z-index:50}
+.ov.open{display:grid}
+.modal{background:#fff;border-radius:20px;width:calc(100% - 30px);max-width:420px;padding:26px;position:relative;box-shadow:0 8px 30px rgba(0,0,0,.2)}
+.modal h2{font-size:21px;font-weight:800;margin-bottom:4px}
+.modal p{font-size:13px;color:var(--m);margin-bottom:16px;line-height:1.5}
+.x{position:absolute;top:14px;right:14px;background:var(--s);border:1px solid var(--b);border-radius:8px;width:28px;height:28px}
+.modal label{display:block;font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.05em;color:var(--m);margin:12px 0 5px}
+.modal input,.modal select{width:100%;padding:10px 12px;border:1.5px solid var(--b2);border-radius:10px;font:13px 'Sora',sans-serif;background:var(--s)}
+.modal input:focus,.modal select:focus{outline:0;border-color:var(--yb)}
+.mrow{display:flex;gap:8px;margin-top:18px}
+.mrow button{flex:1;padding:11px;border:0;border-radius:10px;font-weight:700;font-size:13px;background:var(--s2)}
+.mrow .p{background:var(--yb)}
+.perks{list-style:none;font-size:13px;line-height:2;margin:10px 0}
+.toast{position:fixed;bottom:90px;left:50%;transform:translateX(-50%);background:#111;color:#fff;padding:10px 16px;border-radius:10px;font-size:13px;opacity:0;pointer-events:none;transition:.2s;z-index:99}
+.toast.show{opacity:1}
+@media(max-width:760px){.side{display:none}.grid{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<aside class="side">
+  <div class="logo"><i>F</i><span><b>Flex</b> AI</span></div>
+  <button class="newchat" onclick="newChat()">＋ New Chat</button>
+  <div class="hist">Your chats live in this tab. Use Export to save one.</div>
+  <div class="plan"><div><b id="plan">Free Plan</b><small id="plandesc">Limited features</small></div><button class="pill" id="upbtn" onclick="openM('up')">Upgrade ✦</button></div>
+</aside>
+<main class="main">
+  <div class="top">
+    <div class="model"><span class="dot" id="dot"></span><span id="mlabel">Flex Standard</span></div>
+    <div class="tr">
+      <button class="tb" onclick="openM('ai')" id="aibtn">✦ Connect AI</button>
+      <button class="tb" onclick="exportChat()">⬇ Export</button>
+      <button class="tb y" onclick="openM('up')" id="uptop">Upgrade to Pro</button>
+    </div>
+  </div>
+  <div class="msgs" id="msgs"><div class="wrap" id="wrap"></div></div>
+  <div class="inp">
+    <div class="box">
+      <div class="prev" id="prev"></div>
+      <div class="row">
+        <button class="ib" title="Upload image (Pro)" onclick="pickImg()">🖼️</button>
+        <textarea id="ci" rows="1" placeholder="hey, ask me anything... 👋"></textarea>
+        <button class="send" id="sb" disabled onclick="send()">➤</button>
       </div>
-      <div class="fx-note">Get a key at console.anthropic.com. The key is saved only in this browser. For a public website, route requests through your own server so the key isn't exposed to visitors.</div>
-      <div class="fx-row">
-        <button class="fx-btn ghost" onclick="fxRemove()">Remove key</button>
-        <button class="fx-btn primary" onclick="fxSave()">Save</button>
-      </div>
-    </div>`;
-  document.body.appendChild(panel);
-  fxRefreshBadge();
-})();
+    </div>
+    <div class="foot">Flex AI can make mistakes — double-check important answers.</div>
+  </div>
+</main>
+<input type="file" id="file" accept="image/*" multiple hidden>
 
-function fxOpen() {
-  document.getElementById('fx-key').value = fxKey;
-  document.getElementById('fx-model').value = fxModel;
-  document.getElementById('ai-panel').classList.add('open');
-}
-function fxClose() { document.getElementById('ai-panel').classList.remove('open'); }
-function fxSave() {
-  fxKey = document.getElementById('fx-key').value.trim();
-  fxModel = document.getElementById('fx-model').value;
-  fxLsSet(FX_KEY_NAME, fxKey); fxLsSet(FX_MODEL_NAME, fxModel);
-  fxRefreshBadge(); fxClose();
-  showToast(fxKey ? '✨' : '💬', fxKey ? 'AI connected — ask me anything!' : 'No key set — using offline mode.');
-}
-function fxRemove() {
-  fxKey = ''; fxLsSet(FX_KEY_NAME, '');
-  document.getElementById('fx-key').value = '';
-  fxRefreshBadge(); fxClose(); showToast('💬', 'Key removed — using offline mode.');
-}
-function fxRefreshBadge() {
-  const b = document.getElementById('ai-topbtn');
-  if (b) b.classList.toggle('fx-on', !!fxKey);
-}
+<div class="ov" id="m-ai" onclick="if(event.target===this)closeM('ai')"><div class="modal">
+  <button class="x" onclick="closeM('ai')">✕</button>
+  <h2>✦ Connect AI</h2>
+  <p>Paste a Claude API key and Flex can answer anything. Without one, it uses a built-in helper + Wikipedia.</p>
+  <label>API key</label><input id="key" type="password" autocomplete="off" placeholder="sk-ant-...">
+  <label>Model</label>
+  <select id="model"><option value="claude-haiku-5-5">Haiku 5.5 — fast &amp; cheap</option><option value="claude-sonnet-5-5">Sonnet 5.5 — smarter</option><option value="claude-opus-5-5">Opus 5.5 — most capable</option></select>
+  <p style="margin:12px 0 0;font-size:11.5px">Get a key at console.anthropic.com. It's stored only in this browser. If you put this page on a public site, route requests through your own server so the key isn't exposed.</p>
+  <div class="mrow"><button onclick="saveKey('')">Remove key</button><button class="p" onclick="saveKey($('key').value.trim())">Save</button></div>
+</div></div>
 
-// ── helpers ──
-function fxHas(text, kw) {
-  const k = kw.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  return new RegExp('(^|[^a-z0-9])' + k + '(?:s|es)?([^a-z0-9]|$)').test(text);
+<div class="ov" id="m-up" onclick="if(event.target===this)closeM('up')"><div class="modal">
+  <button class="x" onclick="closeM('up')">✕</button>
+  <h2>Flex <span style="color:var(--yb)">Pro</span></h2>
+  <p>Unlock image uploads and more.</p>
+  <ul class="perks"><li>✓ Unlimited chat</li><li>✓ Image uploads &amp; analysis</li><li>✓ Full code generation</li></ul>
+  <div class="mrow"><button class="p" id="buy" onclick="buy()">Get Pro — $12/month</button></div>
+</div></div>
+<div class="toast" id="toast"></div>
+
+<script>
+const $=id=>document.getElementById(id);
+const ls=k=>{try{return localStorage.getItem(k)||''}catch(e){return ''}};
+const lsSet=(k,v)=>{try{localStorage.setItem(k,v)}catch(e){}};
+const rnd=n=>Math.floor(Math.random()*n);
+let isPro=false,imgs=[],log=[],busy=false,game=null;
+// ── AUTO-CONNECT CONFIG (edit these) ──
+const BUILT_IN_KEY='';   // paste your Claude API key here (sk-ant-...) to auto-connect
+const PROXY_URL='';      // OR your own server URL that forwards to Anthropic and adds the key (recommended for public sites)
+const DEFAULT_MODEL='claude-haiku-5-5';
+let key=ls('fx_key')||BUILT_IN_KEY,model=ls('fx_model')||DEFAULT_MODEL;
+const connected=()=>!!(key||PROXY_URL);
+
+const SYS="You are Flex AI, a friendly, concise, genuinely helpful assistant. Answer any question accurately; if unsure, say so. Use light markdown (bold, bullet lists, fenced code blocks with a language). Do not use markdown tables.";
+const EMPTY=`<div class="empty" id="empty"><div class="big">F</div><h1><b>Flex</b> AI</h1><p>what's on your mind? ask me anything!</p><div class="grid">
+<div class="card" onclick="fill('Explain how neural networks learn')">🧠 Explain a concept<small>Complex topics made simple</small></div>
+<div class="card" onclick="fill('Write a Python web scraper using BeautifulSoup')">💻 Write me code<small>Any language, any project</small></div>
+<div class="card" onclick="fill('Help me write a compelling product description for my app')">✉️ Draft content<small>Emails, posts &amp; copy</small></div>
+<div class="card" onclick="fill('Let\\'s play trivia')">🎮 Play a game<small>Trivia, hangman &amp; more</small></div></div></div>`;
+
+// ── UI helpers ──
+function toast(m){const t=$('toast');t.textContent=m;t.classList.add('show');clearTimeout(toast.t);toast.t=setTimeout(()=>t.classList.remove('show'),2800)}
+function openM(n){if(n==='ai'){$('key').value=key;$('model').value=model}$('m-'+n).classList.add('open')}
+function closeM(n){$('m-'+n).classList.remove('open')}
+function fill(t){$('ci').value=t;grow();upd();$('ci').focus()}
+function grow(){const e=$('ci');e.style.height='auto';e.style.height=Math.min(e.scrollHeight,170)+'px'}
+function upd(){$('sb').disabled=!$('ci').value.trim()&&!imgs.length}
+function bot(){setTimeout(()=>{$('msgs').scrollTop=$('msgs').scrollHeight},40)}
+function newChat(){log=[];game=null;imgs=[];prev();$('wrap').innerHTML=EMPTY}
+function badge(){$('dot').classList.toggle('on',connected());$('aibtn').textContent=connected()?'✦ AI connected':'✦ Connect AI';$('mlabel').textContent=connected()?model.replace('claude-','Claude ').replace(/-(\d)-(\d)/,' $1.$2'):(isPro?'Flex Pro':'Flex Standard')}
+function saveKey(k){key=k;model=$('model').value;lsSet('fx_key',key);lsSet('fx_model',model);badge();closeM('ai');toast(connected()?'✨ AI connected — ask me anything!':'Key removed — offline mode')}
+function activatePro(){isPro=true;$('plan').textContent='Pro Plan';$('plandesc').textContent='All features unlocked ✦';$('upbtn').textContent='✦ Active';$('uptop').textContent='✦ Pro Active';badge()}
+function buy(){const b=$('buy');b.textContent='Processing…';setTimeout(()=>{activatePro();b.textContent='✓ Welcome to Pro!';setTimeout(()=>{closeM('up');b.textContent='Get Pro — $12/month'},1000)},1200)}
+
+// ── images ──
+function pickImg(){if(!isPro){toast('🔒 Image upload requires Pro');return}$('file').click()}
+$('file').onchange=e=>{[...e.target.files].forEach(f=>{const r=new FileReader();r.onload=ev=>{imgs.push(ev.target.result);prev();upd()};r.readAsDataURL(f)});e.target.value=''};
+function prev(){$('prev').innerHTML=imgs.map((s,i)=>`<img src="${s}" title="Click to remove" onclick="imgs.splice(${i},1);prev();upd()">`).join('')}
+
+// ── rendering ──
+const esc=s=>String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+function md(t){
+  const bl=[];
+  t=String(t).replace(/```(\w+)?\n([\s\S]*?)```/g,(_,l,c)=>{bl.push(`<div class="cb"><div><span>${l||'code'}</span><button onclick="cpCode(this)">Copy</button></div><pre>${esc(c.trim())}</pre></div>`);return '\u0000'+(bl.length-1)+'\u0000'});
+  t=esc(t)
+   .replace(/`([^`\n]+)`/g,'<code>$1</code>')
+   .replace(/^#{1,4}\s+(.+)$/gm,'<strong style="font-size:15.5px">$1</strong>')
+   .replace(/^\s*[-*]\s+/gm,'• ')
+   .replace(/\*\*(.+?)\*\*/g,'<strong>$1</strong>')
+   .replace(/(^|[^*])\*([^*\n]+)\*/g,'$1<em>$2</em>')
+   .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g,'<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>')
+   .replace(/\n/g,'<br>');
+  return t.replace(/\u0000(\d+)\u0000/g,(_,i)=>bl[i]);
 }
-function fxPick(a) { return a[Math.floor(Math.random() * a.length)]; }
+function cpCode(b){navigator.clipboard.writeText(b.closest('.cb').querySelector('pre').textContent);b.textContent='Copied!';setTimeout(()=>b.textContent='Copy',1400)}
+function add(role,text,pics){
+  const e=$('empty');if(e)e.remove();
+  const d=document.createElement('div');d.className='msg';
+  const ai=role==='ai';
+  d.innerHTML=`<div class="av ${ai?'':'u'}">${ai?'F':'U'}</div><div class="body"><div class="nm ${ai?'a':''}">${ai?'Flex AI':'You'}</div><div class="tx">${ai?md(text):esc(text)}${(pics||[]).map(s=>`<img src="${s}">`).join('')}</div>${ai?'<div class="acts"><button data-c>Copy</button><button data-r>↻ Regenerate</button></div>':''}</div>`;
+  if(ai){d.querySelector('[data-c]').onclick=function(){navigator.clipboard.writeText(text);this.textContent='Copied!';setTimeout(()=>this.textContent='Copy',1400)};d.querySelector('[data-r]').onclick=()=>regen(d)}
+  $('wrap').appendChild(d);bot();return d;
+}
+function typing(){const d=add('ai','');d.querySelector('.tx').innerHTML='<div class="typing"><span></span><span></span><span></span></div>';d.querySelector('.acts')?.remove();return d}
 
-// ── Claude API ──
-function fxHistory(imgs) {
-  const raw = chatLog.map(m => ({ role: m.role === 'You' ? 'user' : 'assistant', text: m.content })).filter(m => m.text && m.text.trim());
-  const msgs = [];
-  raw.slice(-24).forEach(m => {
-    const last = msgs[msgs.length - 1];
-    if (last && last.role === m.role) last.text += '\n\n' + m.text;
-    else msgs.push({ ...m });
-  });
-  while (msgs.length && msgs[0].role !== 'user') msgs.shift();
-
-  const out = msgs.map(m => ({ role: m.role, content: m.text }));
-  if (imgs && imgs.length) {
-    const blocks = [];
-    imgs.forEach(i => {
-      const mt = /^data:(image\/(?:jpeg|png|gif|webp));base64,(.+)$/.exec(i.src || '');
-      if (mt) blocks.push({ type: 'image', source: { type: 'base64', media_type: mt[1], data: mt[2] } });
-    });
-    if (blocks.length) {
-      let li = out.length - 1;
-      if (li < 0 || out[li].role !== 'user') { out.push({ role: 'user', content: 'Describe this image.' }); li = out.length - 1; }
-      out[li].content = [...blocks, { type: 'text', text: out[li].content || 'Describe this image.' }];
-    }
+// ── games ──
+const WORDS=['elephant','guitar','python','mountain','bicycle','rainbow','dolphin','keyboard','volcano','penguin','astronaut','library'];
+const TRIVIA=[["Capital of France?","paris"],["How many planets are in our solar system?","8"],["Largest ocean?","pacific"],["Fastest land animal?","cheetah"],["What is 12 x 12?","144"],["Which planet is the Red Planet?","mars"],["Chemical symbol for water?","h2o"],["How many continents are there?","7"]];
+function hang(){const g=game,w=[...g.w].map(l=>g.g.includes(l)?l:'_').join(' ');return `**Hangman** ${'❤️'.repeat(6-g.x)}${'🖤'.repeat(g.x)}\n\n\`${w}\`\n\nWrong: ${g.bad.join(', ')||'none yet'}\nType a letter (or "quit").`}
+function startGame(t){
+  if(/hangman/.test(t)){game={k:'h',w:WORDS[rnd(WORDS.length)],g:[],bad:[],x:0};return "🎮 Let's play!\n\n"+hang()}
+  if(/^trivia$|play.*trivia|quiz me/.test(t)){game={k:'t',q:[...TRIVIA].sort(()=>Math.random()-.5).slice(0,5),i:0,s:0};return '🧠 **Trivia!** Question 1/5:\n'+game.q[0][0]}
+  if(/number guess|guess the number/.test(t)){game={k:'n',n:rnd(100)+1,a:0};return "🔢 I'm thinking of a number from **1–100**. Guess!"}
+  if(/rock,? paper,? scissors|^rps$/.test(t)){game={k:'r'};return '✊📄✂️ Type **rock**, **paper** or **scissors**!'}
+  if(/(play a game|let'?s play|lets play)\s*$/.test(t))return '🎮 I can play **hangman**, **trivia**, **number guess** or **rock paper scissors**. Pick one!';
+}
+function playGame(t){
+  if(/^(quit|stop|exit)$/.test(t)){game=null;return 'Game stopped! What else can I help with?'}
+  const g=game;
+  if(g.k==='h'){
+    if(!/^[a-z]$/.test(t))return 'Type a single letter!\n\n'+hang();
+    if(g.g.includes(t))return 'Already guessed!\n\n'+hang();
+    g.g.push(t);if(!g.w.includes(t)){g.x++;g.bad.push(t)}
+    if([...g.w].every(l=>g.g.includes(l))){game=null;return '🎉 You got it! The word was **'+g.w+'**.'}
+    if(g.x>=6){game=null;return '💀 Game over! It was **'+g.w+'**.'}
+    return hang();
   }
+  if(g.k==='t'){
+    const a=g.q[g.i][1],c=t.includes(a);if(c)g.s++;
+    const f=c?'✅ Correct!':'❌ It was **'+a+'**.';g.i++;
+    if(g.i>=5){const s=g.s;game=null;return f+'\n\n🏆 Score: **'+s+'/5**'}
+    return f+'\n\n**Question '+(g.i+1)+'/5:**\n'+g.q[g.i][0];
+  }
+  if(g.k==='n'){
+    const n=parseInt(t);if(isNaN(n))return 'Type a number 1–100!';
+    g.a++;if(n===g.n){const a=g.a;game=null;return '🎉 Correct in **'+a+'** tries!'}
+    return n<g.n?'📉 Higher!':'📈 Lower!';
+  }
+  if(g.k==='r'){
+    const c=['rock','paper','scissors'],u=c.find(x=>t.includes(x));
+    if(!u)return 'Type rock, paper or scissors (or quit).';
+    const a=c[rnd(3)],win={rock:'scissors',paper:'rock',scissors:'paper'};
+    return `You: ${u} · Me: ${a}\n\n`+(u===a?'Tie! 🤝':win[u]===a?'**You win!** 🎉':'**I win!** 😄');
+  }
+}
+
+// ── brains ──
+function math(t){
+  let e=t.replace(/^(what('|’)?s|what is|calculate|compute|solve)\s+/,'').replace(/[=?]+$/,'').trim()
+   .replace(/\bplus\b/g,'+').replace(/\bminus\b/g,'-').replace(/\b(times|multiplied by)\b/g,'*').replace(/\bdivided by\b/g,'/')
+   .replace(/(\d)\s*[x×]\s*(\d)/g,'$1*$2').replace(/÷/g,'/').replace(/\^/g,'**');
+  if(!/^[\d\s.+\-*/()]+$/.test(e)||!/\d/.test(e)||!/[+\-*/]/.test(e))return null;
+  try{const r=new Function('return ('+e+')')();if(typeof r!=='number'||!isFinite(r))return "That isn't defined (divide by zero?) 🤔";return 'The answer is **'+(Number.isInteger(r)?r:+r.toFixed(10))+'**! 🔢'}catch(x){return null}
+}
+const STOP=new Set('a an the is are was were do does did of in on at to for with and or about me you i it its be been how what who whom whose which when where why tell explain define describe meaning definition many much long tall far old big can could would should please give know there their this that'.split(' '));
+async function wikiSearch(q){
+  const r=await fetch('https://en.wikipedia.org/w/api.php?action=query&generator=search&gsrsearch='+encodeURIComponent(q)+'&gsrlimit=1&prop=extracts|info&exintro=1&explaintext=1&exsentences=4&inprop=url&format=json&origin=*');
+  if(!r.ok)throw new Error('http '+r.status);
+  const p=Object.values(((await r.json()).query||{}).pages||{})[0];
+  return p&&p.extract?`**${p.title}**\n\n${p.extract.trim()}\n\n[Read more on Wikipedia](${p.fullurl})`:null;
+}
+async function wiki(q){
+  const base=q.replace(/[?!.]+$/,'').trim();
+  const kw=base.toLowerCase().split(/[^a-z0-9'-]+/).filter(w=>w&&!STOP.has(w)).join(' ');
+  const cleaned=base.replace(/^(what|who|where|when|why|how)( is| are| was| were| does| do| did)?\s+(a |an |the )?/i,'');
+  const tries=[...new Set([kw,cleaned,base])].filter(x=>x&&x.length>1);
+  for(const t of tries){const r=await wikiSearch(t);if(r)return r}
+  return null;
+}
+async function offline(txt,nImgs){
+  const t=txt.toLowerCase().replace(/[!.?,]+$/,'').trim(),n=t.split(/\s+/).length;
+  if(nImgs&&!txt)return 'Image analysis needs the AI connection — click **✦ Connect AI** at the top!';
+  if(/^(hi|hey|hello|yo|sup|hiya|howdy|heya)( there)?$/.test(t))return 'Hey! 👋 What can I help you with?';
+  if(/^(bye|goodbye|cya|see you|later)/.test(t))return 'Take care! 👋';
+  if(/^(thanks|thank you|thx|ty|cheers)/.test(t))return "You're welcome! Anything else?";
+  if(n<=6&&/(who are you|your name|what are you|who r u)/.test(t))return "I'm Flex! 👋 Your AI assistant. Ask me anything — for deep, open-ended answers, connect an AI with **✦ Connect AI**.";
+  if(n<=5&&/how are (you|u)/.test(t))return 'Doing well! What can I help you with?';
+  if(n<=6&&/(what can you do|help me|capabilities)/.test(t))return 'I can answer factual questions (via Wikipedia), do math (`15 * 8`), and play games (hangman, trivia, number guess, rock paper scissors). For writing, code, long explanations and images, click **✦ Connect AI**.';
+  if(/^(lol|lmao|haha+|ok|okay|k|cool|nice|wow|yes|yeah|no|nah|nope|hmm+)$/.test(t))return 'Alright! What would you like to know?';
+  if(/^(what('?s)? (is )?(the )?)?(current |todays? |today's )?(time|date|day)( is it| today| now| right now)?$/.test(t))return '🕒 It\'s **'+new Date().toLocaleString([], {dateStyle:'full',timeStyle:'short'})+'**.';
+  if(/joke/.test(t)&&n<=6)return ['Why do programmers prefer dark mode? Because light attracts bugs. 🐛','I told my computer I needed a break — now it won\'t stop sending me Kit-Kat ads. 🍫','Why did the developer go broke? He used up all his cache. 💸','There are 10 kinds of people: those who understand binary and those who don\'t. 🤓'][rnd(4)];
+  if(/(flip a coin|coin flip|heads or tails)/.test(t))return '🪙 **'+(rnd(2)?'Heads':'Tails')+'!**';
+  if(/roll (a |the )?(dice|die)/.test(t))return '🎲 You rolled a **'+(rnd(6)+1)+'**!';
+  const m=math(t);if(m)return m;
+  if(/^(write|create|make|build|draft|compose|generate|code|translate|summari[sz]e|rewrite|fix|debug|help me|can you|could you|please)\b/.test(t))
+    return "That needs a real AI model and I'm in offline mode. Click **✦ Connect AI** at the top, paste an API key, and I can write, code, translate and reason through almost anything. 🚀";
+  try{const w=await wiki(txt.trim());if(w)return w}
+  catch(e){return "⚠️ The Wikipedia request failed: **"+esc(e&&e.message||e)+"**.\n\nIf you're viewing this inside a chat preview, that sandbox blocks outside requests. Download `flex-ai.html` and open it directly in your browser (double-click it). If it still fails there, send me this error message."}
+  return "Wikipedia had nothing on that. Try naming the topic directly (like **\"Mount Everest\"** or **\"photosynthesis\"**). Advice, opinions and open-ended questions need the AI — click **✦ Connect AI**."; 
+}
+function history(pics){
+  const out=[];
+  log.slice(-24).forEach(m=>{if(!m.c||!m.c.trim())return;const r=m.r==='u'?'user':'assistant',l=out[out.length-1];if(l&&l.role===r)l.content+='\n\n'+m.c;else out.push({role:r,content:m.c})});
+  while(out.length&&out[0].role!=='user')out.shift();
+  const bl=(pics||[]).map(s=>/^data:(image\/(?:jpeg|png|gif|webp));base64,(.+)$/.exec(s)).filter(Boolean).map(m=>({type:'image',source:{type:'base64',media_type:m[1],data:m[2]}}));
+  if(bl.length){let l=out[out.length-1];if(!l||l.role!=='user'){l={role:'user',content:'Describe this image.'};out.push(l)}l.content=[...bl,{type:'text',text:l.content||'Describe this image.'}]}
   return out;
 }
-
-async function fxAskClaude(imgs) {
-  const res = await fetch('https://api.anthropic.com/v1/messages', {
-    method: 'POST',
-    headers: {
-      'content-type': 'application/json',
-      'x-api-key': fxKey,
-      'anthropic-version': '2023-06-01',
-      'anthropic-dangerous-direct-browser-access': 'true'
-    },
-    body: JSON.stringify({ model: fxModel, max_tokens: 1500, system: FX_SYSTEM, messages: fxHistory(imgs) })
-  });
-  if (!res.ok) {
-    if (res.status === 401) throw new Error('Your API key was rejected. Click ✦ in the top bar and re-enter it.');
-    if (res.status === 429) throw new Error('Rate limit reached — wait a moment and try again.');
-    const e = await res.json().catch(() => ({}));
-    throw new Error((e.error && e.error.message) || ('API error ' + res.status));
+async function ask(pics){
+  const hd={'content-type':'application/json','anthropic-version':'2023-06-01'};
+  if(key){hd['x-api-key']=key;hd['anthropic-dangerous-direct-browser-access']='true'}
+  const r=await fetch(key||!PROXY_URL?'https://api.anthropic.com/v1/messages':PROXY_URL,{method:'POST',headers:hd,body:JSON.stringify({model,max_tokens:1500,system:SYS,messages:history(pics)})});
+  if(!r.ok){
+    if(r.status===401)throw new Error('Your API key was rejected. Click ✦ at the top and re-enter it.');
+    if(r.status===429)throw new Error('Rate limit reached — wait a moment and try again.');
+    const e=await r.json().catch(()=>({}));throw new Error((e.error&&e.error.message)||'API error '+r.status);
   }
-  const d = await res.json();
-  const text = (d.content || []).filter(b => b.type === 'text').map(b => b.text).join('\n').trim();
-  return text || "I didn't get a response back — try again?";
+  const d=await r.json();
+  return (d.content||[]).filter(b=>b.type==='text').map(b=>b.text).join('\n').trim()||'No response — try again?';
 }
-
-// ── Wikipedia fallback (free, no key) ──
-async function fxWiki(q) {
-  const s = q.replace(/^(what is|what are|what was|what were|who is|who was|who are|where is|where are|when did|when was|why is|why do|why does|how does|how do|how many|how much|tell me about|explain|define|describe|meaning of|definition of|whats|what's)\s+/i, '')
-    .replace(/^(a|an|the)\s+/i, '').replace(/[?!.]+$/, '').trim();
-  if (s.length < 2) return null;
-  const url = 'https://en.wikipedia.org/w/api.php?action=query&generator=search&gsrsearch=' + encodeURIComponent(s) +
-    '&gsrlimit=1&prop=extracts|info&exintro=1&explaintext=1&exsentences=4&inprop=url&format=json&origin=*';
-  const r = await fetch(url);
-  if (!r.ok) return null;
-  const j = await r.json();
-  const pages = j.query && j.query.pages;
-  if (!pages) return null;
-  const p = Object.values(pages)[0];
-  if (!p || !p.extract) return null;
-  return '**' + p.title + '**\n\n' + p.extract.trim() + '\n\n[Read more on Wikipedia](' + p.fullurl + ')';
-}
-
-// ── math ──
-function fxMath(t) {
-  let e = t.replace(/^(what('|’)?s|what is|calculate|compute|solve)\s+/, '').replace(/[=?]+$/, '').trim();
-  e = e.replace(/\bplus\b/g, '+').replace(/\bminus\b/g, '-').replace(/\b(times|multiplied by)\b/g, '*')
-    .replace(/\bdivided by\b/g, '/').replace(/(\d)\s*[x×]\s*(\d)/g, '$1*$2').replace(/÷/g, '/').replace(/\^/g, '**');
-  if (!/^[\d\s.+\-*/()]+$/.test(e) || !/\d/.test(e) || !/[+\-*/]/.test(e)) return null;
-  try {
-    const r = new Function('return (' + e + ')')();
-    if (typeof r !== 'number' || !isFinite(r)) return "That one isn't defined (division by zero?) 🤔";
-    return 'The answer is **' + (Number.isInteger(r) ? r : +r.toFixed(10)) + '**! 🔢';
-  } catch (err) { return null; }
-}
-
-// ── games (fixed start/handling) ──
-function fxGame(t) {
-  const w = game && game.type === 'hangman' ? game.word : null;
-  let r = playGame(t);
-  if (r && w && r.includes('You got it!')) r = r.replace(/The word was \*\*.*?\*\*/, 'The word was **' + w + '**');
+async function reply(txt,pics){
+  const t=txt.toLowerCase().trim();let r;
+  try{
+    if(game)r=playGame(t);
+    if(!r)r=startGame(t);
+    if(!r)r=connected()?await ask(pics):await offline(txt,pics.length);
+  }catch(e){r='⚠️ '+(e.message==='Failed to fetch'?'Network error — check your connection (or that the page isn\'t blocking api.anthropic.com).':e.message)}
   return r;
 }
 
-function fxStartGame(t) {
-  if (/hangman/.test(t)) {
-    const word = hangmanWords[Math.floor(Math.random() * hangmanWords.length)];
-    game = { type: 'hangman', word, guessed: [], wrong: 0, wrongLetters: [] };
-    return "🎮 Let's play **Hangman**!\n\nI'm thinking of a **" + word.length + "-letter word**...\n\n" + hangmanDisplay(game) + "\n\nType a letter to guess! Say **quit** to stop anytime.";
-  }
-  if (/^trivia$|play.*trivia|trivia (game|time)|quiz me/.test(t)) {
-    const shuffled = [...triviaQuestions].sort(() => Math.random() - 0.5).slice(0, 5);
-    game = { type: 'trivia', questions: shuffled, qIndex: 0, score: 0 };
-    return "🧠 **Trivia Time!** 5 questions — let's see how smart you are!\n\n**Question 1/5:**\n" + shuffled[0].q + "\n\n💡 Hint: " + shuffled[0].hint;
-  }
-  if (/number guess|guess the number|guessing game|number game/.test(t)) {
-    game = { type: 'number', number: Math.floor(Math.random() * 100) + 1, attempts: 0 };
-    return "🔢 **Number Guessing Game!**\n\nI'm thinking of a number between **1 and 100**.\nCan you guess it? Type your guess!\n\nSay **quit** to stop anytime.";
-  }
-  if (/rock,? paper,? scissors|^rps$/.test(t)) {
-    game = { type: 'rps', rounds: 0 };
-    return "✊📄✂️ **Rock, Paper, Scissors!**\n\nType **rock**, **paper**, or **scissors** to play!\nSay **quit** to stop anytime.";
-  }
-  if (/(play a game|let'?s play|lets play|wanna play|want to play)\s*$/.test(t)) {
-    return "🎮 I love games! Here's what I can play:\n\n- **Hangman** — type \"let's play hangman\"\n- **Trivia** — type \"trivia\"\n- **Number Guessing** — type \"let's play number guess\"\n- **Rock Paper Scissors** — type \"rock paper scissors\"\n\nWhich one do you want? 😄";
-  }
-  return null;
+// ── send / regenerate ──
+async function send(){
+  const txt=$('ci').value.trim();
+  if((!txt&&!imgs.length)||busy)return;
+  $('ci').value='';grow();
+  if(txt==='thetimeis10:26'){activatePro();add('ai',"🔓 access granted! welcome to **Flex Pro** 🎉");upd();return}
+  const pics=[...imgs];imgs=[];prev();upd();
+  add('user',txt,pics);log.push({r:'u',c:txt});
+  busy=true;const ty=typing();
+  const r=await reply(txt,pics);
+  ty.remove();add('ai',r);log.push({r:'a',c:r});busy=false;
+}
+async function regen(el){
+  if(busy)return;
+  const p=el.previousElementSibling,u=p&&p.querySelector('.tx');
+  if(!u)return toast('Nothing to regenerate');
+  const txt=u.childNodes[0]?u.childNodes[0].textContent.trim():'';
+  el.remove();if(log.length&&log[log.length-1].r==='a')log.pop();
+  busy=true;const ty=typing();
+  const r=await reply(txt,[]);
+  ty.remove();add('ai',r);log.push({r:'a',c:r});busy=false;
+}
+function exportChat(){
+  if(!log.length)return toast('No messages to export yet');
+  const a=document.createElement('a');
+  a.href=URL.createObjectURL(new Blob([log.map(m=>(m.r==='u'?'You':'Flex AI')+':\n'+m.c).join('\n\n---\n\n')],{type:'text/plain'}));
+  a.download='flex-ai-chat.txt';a.click();toast('✅ Exported');
 }
 
-// ── offline brain v2 (used when no API key is set) ──
-async function fxOffline(txt, t, hasImgs) {
-  if (hasImgs && !txt) return "I can see you've uploaded an image, but image analysis needs the AI connection. Click **✦** in the top bar to connect one!";
-
-  const c = t.replace(/[!.?,]+$/, '').trim();
-  const words = c.split(/\s+/).length;
-
-  if (words <= 7 && brain.name.some(n => c.includes(n))) return "hello! I'm Flex! 👋 I'm your AI assistant — here to help with questions, explanations, code, and more. What can I do for you?";
-  if (brain.greetings.includes(c) || (words <= 3 && brain.greetings.some(g => c.startsWith(g + ' ')))) return fxPick(["Hey there! 👋 What can I help you with?", "Hi! I'm Flex. What are you working on?", "Hello! What's on your mind?"]);
-  if (words <= 4 && brain.farewells.some(f => fxHas(c, f))) return "Take care! 👋";
-  if (words <= 5 && brain.thanks.some(k => fxHas(c, k))) return "You're welcome! Anything else I can help with?";
-  if (words <= 6 && brain.how.some(h => c.includes(h))) return "Doing well! What can I help you with?";
-  if (words <= 7 && brain.help.some(h => c.includes(h))) {
-    return "Here's what I can help with:\n\n- **Answering questions** — I look things up on Wikipedia when I don't know\n- **Math** — try `15 * 8` or `what is 200 / 4`\n- **Code examples** — Python, JS, HTML, CSS, SQL\n- **Games** — hangman, trivia, number guess, rock paper scissors 🎮\n\nFor writing, long explanations, image analysis and anything open-ended, click **✦** in the top bar to connect a real AI model. 😊";
-  }
-  if (words <= 5 && ['u dum', 'you dum', 'ur dumb', 'you dumb', 'u dumb', 'stupid', 'idiot', 'useless', 'trash', 'you suck', 'u suck', 'shut up', 'stfu', 'hate you'].some(i => c.includes(i))) {
-    return fxPick(["Ha, fair enough! What do you actually need help with?", "Noted! Still here if you need me.", "Rude, but I'm not going anywhere. What do you need?"]);
-  }
-  if (/^(lol|lmao|lmfao|haha+|hehe|xd|rofl|bruh|oof|yikes|welp|smh|😂|💀|🤣)$/.test(c)) return "Ha! Anyway — what did you need help with?";
-  if (/^(yes|yeah|yep|yup|ya|sure|correct|exactly|right|true)$/.test(c)) return "Got it! What do you want to know?";
-  if (/^(no|nah|nope|not really)$/.test(c)) return "Alright, no worries! What else can I help with?";
-  if (/^(ok|okay|k|alright|fine|cool|i see|hmm+|interesting|nice|wow|omg)$/.test(c)) return "Alright! What would you like to know?";
-
-  const m = fxMath(c); if (m) return m;
-
-  // code snippets
-  if (/\b(write|build|create|make|show me|give me|example|snippet|how to|code|syntax)\b/.test(c)) {
-    const langs = { python: /\bpython\b/, javascript: /\b(javascript|js)\b/, html: /\bhtml\b/, css: /\bcss\b/, sql: /\bsql\b/ };
-    for (const [lang, re] of Object.entries(langs)) {
-      if (re.test(c)) {
-        const ex = brain.codeExamples[lang];
-        return isPro ? ex : ex + "\n\n🔒 For full custom code generation, connect an AI (✦ top bar) or **upgrade to Pro**!";
-      }
-    }
-  }
-
-  // exact-topic quick facts
-  for (const key of Object.keys(brain.quickFacts)) if (fxHas(c, key)) return brain.quickFacts[key];
-
-  // broad one-to-three-word topic requests get the canned overview
-  const topicOf = () => { for (const [tp, kws] of Object.entries(brain.topics)) if (kws.some(k => fxHas(c, k))) return tp; return null; };
-  if (words <= 3) { const tp = topicOf(); if (tp && brain.responses[tp]) return fxPick(brain.responses[tp]); }
-
-  // creative / task requests can't be done by a lookup
-  if (/^(write|create|make|build|draft|compose|generate|code|translate|summari[sz]e|rewrite|fix|debug|help me|can you|could you|please)\b/.test(c)) {
-    return "That's a job for a real AI model, and I'm running in offline mode. Click **✦** in the top bar, paste an API key, and I can write, code, translate and reason through pretty much anything. 🚀";
-  }
-
-  // live Wikipedia lookup
-  try {
-    const w = await fxWiki(txt.trim());
-    if (w) return w;
-  } catch (e) { /* offline / blocked — fall through */ }
-
-  const tp = topicOf();
-  if (tp && brain.responses[tp]) return "I couldn't find a specific answer, but here's a related overview:\n\n" + fxPick(brain.responses[tp]);
-
-  return "I couldn't find a good answer to that offline. Try rephrasing it like **\"what is …\"** or **\"who is …\"**, or click **✦** in the top bar to connect a full AI model that can answer anything.";
-}
-
-// ── main reply router ──
-async function fxReply(txt, imgs) {
-  const t = txt.toLowerCase().trim();
-  if (game) { const r = fxGame(t); if (r) return r; }
-  const g = fxStartGame(t); if (g) return g;
-  if (fxKey) return await fxAskClaude(imgs);
-  return await fxOffline(txt, t, imgs.length > 0);
-}
-
-function fxDeliver(txt, imgs, tid) {
-  fxReply(txt, imgs)
-    .catch(err => '⚠️ ' + (err && err.message ? err.message : 'Something went wrong.') +
-      (fxKey ? '' : ''))
-    .then(reply => {
-      removeTyping(tid);
-      appendAI(reply);
-      chatLog.push({ role: 'Flex AI', content: reply });
-      isLoading = false;
-      scrollBot();
-    });
-}
-
-// ── overrides (later declarations replace the originals) ──
-function send() {
-  const txt = ci.value.trim();
-  if (!txt && !pendingImgs.length) return;
-  if (isLoading) return;
-
-  if (txt === 'thetimeis10:26') {
-    ci.value = ''; ci.style.height = 'auto'; updateSendBtn();
-    hideEmpty(); activatePro();
-    appendAI("🔓 access granted! welcome to **Flex Pro** — you're all unlocked! enjoy every feature 🎉");
-    chatLog.push({ role: 'Flex AI', content: 'Secret code accepted! Pro unlocked.' });
-    scrollBot();
-    return;
-  }
-
-  hideEmpty();
-  appendUser(txt, pendingImgs);
-  chatLog.push({ role: 'You', content: txt });
-
-  const imgs = [...pendingImgs];
-  pendingImgs = []; renderImgPrev();
-  ci.value = ''; ci.style.height = 'auto'; updateSendBtn();
-
-  isLoading = true;
-  const tid = appendTyping();
-  fxDeliver(txt, imgs, tid);
-}
-
-function regenMsg(btn) {
-  if (isLoading) return;
-  const msgEl = btn.closest('.message');
-  const prev = msgEl ? msgEl.previousElementSibling : null;
-  const u = prev ? prev.querySelector('.msg-text') : null;
-  if (!u) { showToast('🔄', 'Nothing to regenerate.'); return; }
-  const txt = u.textContent.trim();
-  msgEl.remove();
-  if (chatLog.length && chatLog[chatLog.length - 1].role === 'Flex AI') chatLog.pop();
-  isLoading = true;
-  const tid = appendTyping();
-  fxDeliver(txt, [], tid);
-}
-
-function md(t) {
-  const blocks = [];
-  t = String(t).replace(/```(\w+)?\n([\s\S]*?)```/g, (_, l, c) => {
-    blocks.push('<div class="code-block"><div class="code-header"><span class="code-lang">' + (l || 'code') +
-      '</span><button class="code-copy" onclick="cpCode(this)">Copy</button></div><div class="code-content">' + esc(c.trim()) + '</div></div>');
-    return '\u0000' + (blocks.length - 1) + '\u0000';
-  });
-  t = esc(t);
-  t = t.replace(/`([^`\n]+)`/g, '<code>$1</code>');
-  t = t.replace(/^#{1,4}\s+(.+)$/gm, '<strong style="font-size:15.5px">$1</strong>');
-  t = t.replace(/^\s*[-*]\s+/gm, '• ');
-  t = t.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>');
-  t = t.replace(/(^|[^*])\*([^*\n]+)\*/g, '$1<em>$2</em>');
-  t = t.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer" style="color:var(--yellow);font-weight:600">$1</a>');
-  t = t.replace(/\n/g, '<br>');
-  t = t.replace(/\u0000(\d+)\u0000/g, (_, i) => blocks[i]);
-  return t;
-}
-
-function appendAI(txt) {
-  const w = document.getElementById('msg-wrapper');
-  const d = document.createElement('div'); d.className = 'message';
-  d.innerHTML = `
-    <div class="msg-avatar ai">F</div>
-    <div class="msg-content">
-      <div class="msg-name ai-name">Flex AI</div>
-      <div class="msg-text">${md(txt)}</div>
-      <div class="msg-actions">
-        <button class="msg-act-btn" title="Copy">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
-        </button>
-        <button class="msg-act-btn" title="Like" onclick="thumbUp(this)">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 9V5a3 3 0 0 0-3-3l-4 9v11h11.28a2 2 0 0 0 2-1.7l1.38-9a2 2 0 0 0-2-2.3H14z"/><path d="M7 22H4a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2h3"/></svg>
-        </button>
-        <button class="msg-act-btn" title="Dislike" onclick="thumbDown(this)">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 15v4a3 3 0 0 0 3 3l4-9V2H5.72a2 2 0 0 0-2 1.7l-1.38 9a2 2 0 0 0 2 2.3H10z"/><path d="M17 2h2.67A2.31 2.31 0 0 1 22 4v7a2.31 2.31 0 0 1-2.33 2H17"/></svg>
-        </button>
-        <button class="msg-act-btn" title="Regenerate" onclick="regenMsg(this)">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
-        </button>
-      </div>
-    </div>`;
-  d.querySelector('.msg-act-btn').addEventListener('click', function () { cpText(this, txt); });
-  w.appendChild(d); scrollBot();
-}
+$('ci').addEventListener('input',()=>{grow();upd()});
+$('ci').addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();send()}});
+$('wrap').innerHTML=EMPTY;badge();
+</script>
+</body>
+</html>
