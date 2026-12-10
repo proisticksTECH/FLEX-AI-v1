@@ -262,7 +262,7 @@ async function wikiSearch(q){
   const r=await fetch('https://en.wikipedia.org/w/api.php?action=query&generator=search&gsrsearch='+encodeURIComponent(q)+'&gsrlimit=1&prop=extracts|info&exintro=1&explaintext=1&exsentences=4&inprop=url&format=json&origin=*');
   if(!r.ok)throw new Error('http '+r.status);
   const p=Object.values(((await r.json()).query||{}).pages||{})[0];
-  return p&&p.extract?`**${p.title}**\n\n${p.extract.trim()}\n\n[Read more on Wikipedia](${p.fullurl})`:null;
+  return p&&p.extract?`**${p.title}**\n\n${p.extract.trim()}`:null;
 }
 async function wiki(q){
   const base=q.replace(/[?!.]+$/,'').trim();
@@ -274,7 +274,7 @@ async function wiki(q){
 }
 async function offline(txt,nImgs){
   const t=txt.toLowerCase().replace(/[!.?,]+$/,'').trim(),n=t.split(/\s+/).length;
-  if(nImgs&&!txt)return 'Image analysis needs the AI connection — click **✦ Connect AI** at the top!';
+  if(nImgs)return "I can't see images in offline mode — I'd just be guessing from your text. Click **✦ Connect AI** at the top and I can look at the picture and answer properly.";
   if(/^(hi|hey|hello|yo|sup|hiya|howdy|heya)( there)?$/.test(t))return 'Hey! 👋 What can I help you with?';
   if(/^(bye|goodbye|cya|see you|later)/.test(t))return 'Take care! 👋';
   if(/^(thanks|thank you|thx|ty|cheers)/.test(t))return "You're welcome! Anything else?";
